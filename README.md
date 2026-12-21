@@ -1,55 +1,114 @@
 # QuickOps India · Ops Queue
 
-A coordinator can add work, filter the queue and assign all pending requests in one run. Built with Next.js App Router, React, TypeScript and Node’s built-in SQLite driver.
+**[Open the live demo ↗](https://quickops-india-queue.netlify.app/)** · [Run locally](#run-locally) · [Architecture](#architecture) · [HTTP API](#http-api)
+
+Ops Queue helps a coordinator decide who can take the next request. Add a request, check the team's remaining capacity, then click **Run assignment**. Anything the team can't take stays in the queue with a reason.
+
+![Desktop queue showing six assignments, three blocked requests and each agent’s remaining capacity](queue.png)
+
+The live demo is shared. Anyone can add requests and run assignment, so please use sample data. The screenshots show a fresh local run with the nine supplied requests.
+
+## Mobile walkthrough
+
+| Check capacity | Filter by Unassigned | Add a request |
+| --- | --- | --- |
+| <img src="mobile.png" width="245" alt="Queue and agent capacity on a phone"> | <img src="unassigned.png" width="245" alt="Requests waiting for a skill or capacity"> | <img src="new-request.png" width="245" alt="New request form with UI selected"> |
 
 ## Run locally
 
-Use Node.js 24 (tested with 24.14.0) and npm. From the extracted folder run
+Use Node.js 24 and npm. SQLite is built into Node, so you don't need a database server or credentials. Node may print an experimental SQLite warning.
 
 ```sh
+git clone https://github.com/shivam-shukla888/quickops-request-queue.git
+cd quickops-request-queue
 npm ci
 npm run dev
 ```
 
-Open [localhost:3000](http://localhost:3000). Node may print an experimental SQLite warning. No database setup or credentials are needed.
+Open [localhost:3000](http://localhost:3000/). If you downloaded the ZIP, start with `npm ci` in the extracted folder.
 
-Run `npm test` for the rule and validation tests. For a production build run `npm run build`, then `npm start`. An optional browser check, `node smoke.mjs`, requires a production build, Microsoft Edge and free port 3468. It writes a separate timestamped test database and refreshes queue.png and mobile.png.
+### Try the first assignment
 
-## Try the seed
+On a fresh database, click **Run assignment**. Six requests should be assigned.
 
-Click **Run assignment** with the original nine requests. Anika gets R102 and R107, Dev gets R101, R104 and R109, and Mira gets R103. R105 needs security, which nobody has. R106 and R108 each need three points and no qualified agent has enough left when they come up. A second run assigns zero. Add a one-point UI request and run again to use Mira’s last point.
+| Agent | Requests | Points left |
+| --- | --- | ---: |
+| Anika | R102, R107 | 0 of 4 |
+| Dev | R101, R104, R109 | 0 of 5 |
+| Mira | R103 | 1 of 3 |
 
-[Mobile screenshot](mobile.png)
+Select **Unassigned** to see why the other three stayed in the queue. Nobody has the security skill for R105. R106 and R108 each need three points, and no qualified agent has that much capacity left when the request comes up.
 
-![Queue after the first run](queue.png)
+Run assignment again. The count of new assignments should be zero. To use Mira's last point, add a one-point UI request and run assignment once more. The live demo already went through this step with R110.
 
-## HTTP API
+## Architecture
 
-All methods use `/api/queue` and return JSON. Successful responses include agents and requests. Each request includes nullable agentId and reason.
+```mermaid
+flowchart TD
+    Page["Next.js server page"] -->|Initial read| Store["Queue store"]
+    Page -->|Initial snapshot| UI["React dashboard"]
+    UI -->|Create or assign| API["/api/queue"]
+    API -->|Validate and assign| Rules["TypeScript queue rules"]
+    API -->|Read or update| Store
+    Seed["seed.json"] -->|First use| Store
+    Store -->|Local| SQLite["SQLite"]
+    Store -->|Netlify| PG["PostgreSQL"]
+```
 
-- GET returns the current state.
-- POST creates a request and returns 201 with its id and the updated state. Send application/json, for example `{"title":"Fix navigation","priority":2,"skill":"ui","effortPoints":1}`. Titles are trimmed to check the 3–120 character limit. Priority must be 1, 2 or 3. Effort is an integer from 1 through 5. Skills are api, ui, data and security. Extra fields are ignored. Malformed JSON returns 400 and invalid fields return 422.
-- PATCH takes no body and runs assignment across the entire queue, regardless of UI filters. It adds assignedCount and unassignedIds to the response.
+The [server page](app/page.tsx) reads the queue before rendering the [dashboard](app/Dashboard.tsx). Filters run in the browser. They only change which rows you see. **Run assignment** always considers the entire queue.
 
-Errors include an error message. Storage failures return 500.
+The [API handler](app/api/queue/route.ts) uses the same [store](lib/store.ts) as the page. Each successful write returns the updated snapshot, so the rows and capacity indicators update together.
 
 ## Design Notes
 
-The first page load or API call copies seed.json into a single JSON row in queue.sqlite. Set QUEUE_DB to choose another file. A SQLite BEGIN IMMEDIATE transaction serializes the read, change and write so two coordinators cannot spend the same capacity. The server generates UTC timestamps and consecutive IDs starting at R110. This assumes the supplied contiguous IDs and an append-only queue.
+**Data model.** Agents and requests share one JSON snapshot. Each request stores an agent ID or an unassigned reason. A new request has neither until its first run. The server generates a UTC timestamp and consecutive IDs from R110, assuming the supplied contiguous IDs and an append-only queue.
 
-Both assignment and the capacity display subtract all existing work first. Pending requests are sorted by numeric priority, timestamp and lexical ID. Among skilled agents with enough space, the largest free balance also gives the largest balance after subtracting the same effort. Lower lexical agent ID breaks ties. A null reason on an unassigned request means it awaits a run. Failed requests are reconsidered and receive no_matching_skill or no_capacity. Existing assignments stay fixed. Unchanged snapshots skip the write.
+**Assignment.** The [assignment function](lib/queue.ts) deducts existing work first. It sorts pending requests by priority (1 first), creation time and then lexical request ID. For a given request every eligible agent would spend the same effort, so choosing the most free points before assignment also leaves the most afterward. The lowest agent ID wins a tie. Existing assignments stay fixed.
 
-For a larger queue I would move requests into indexed rows and paginate the list. The current snapshot keeps the small dataset simple but reads the entire queue even for one addition.
+**Persistence.** Local SQLite uses `BEGIN IMMEDIATE` to serialize writes to `queue.sqlite`. Set `QUEUE_DB` to use another file. The [hosted store](lib/hosted.ts) uses [PostgreSQL](netlify/database/migrations/20261221093000_queue.sql) with a revision check. If another update wins, it retries against the latest snapshot. Both stores skip unchanged writes. Local and hosted data are independent.
 
+**Tradeoff.** A single snapshot keeps capacity checks and writes together, but every change rewrites the whole queue. For a larger workload, I would move requests into indexed rows and paginate the list.
 
-## Live demo
+## HTTP API
 
-[Open the queue](https://quickops-india-queue.netlify.app/). The public demo uses Netlify Database (PostgreSQL). Each write checks the snapshot revision and retries if another coordinator saved first. The migration is in netlify/database/migrations.
+All methods use [`/api/queue`](https://quickops-india-queue.netlify.app/api/queue). Successful responses include `agents` and `requests`. Each request has nullable `agentId` and `reason` fields.
 
-The demo is shared. Testing added R110 and used Mira’s last point. Visitors can add more work or run assignment, so the counts can change. Use sample data only. For a reproducible first run, start locally from a fresh extraction. Local SQLite and hosted data are independent.
+| Method | Result |
+| --- | --- |
+| GET | Returns the current queue. |
+| POST | Creates a request and returns HTTP 201 with its generated `id`. |
+| PATCH | Runs assignment without a request body and returns `assignedCount` and `unassignedIds`. |
 
-## Delivery
+Example POST body (`application/json`)
 
-The session covered about 30 minutes of elapsed time from initial setup through the submission review, including pauses. This is not a measure of independent candidate work. OpenAI Codex generated the implementation, tests and documentation and ran the deployment and checks.
+```json
+{
+  "title": "Review mobile spacing",
+  "priority": 2,
+  "skill": "ui",
+  "effortPoints": 1
+}
+```
 
-No known required feature is incomplete. The main limitation is that the shared demo retains visitor changes. There is no reset button.
+Titles must contain 3–120 characters after trimming. Priority must be 1, 2 or 3. Effort must be an integer from 1 to 5. Accepted skills are `api`, `ui`, `data` and `security`. The server ignores extra fields.
+
+Malformed JSON returns 400, invalid fields return 422 and storage errors return 500. Each error response includes an `error` message. Assignment failures use `no_matching_skill` or `no_capacity` on the request itself.
+
+## Tests
+
+Run `npm test` for the [seven automated tests](tests/queue.test.mjs). They cover validation, ordering, skills, capacity, tie-breaking and repeated runs.
+
+For the [browser smoke test](smoke.mjs), install Microsoft Edge and leave port 3468 free.
+
+```sh
+npm run build
+node smoke.mjs
+```
+
+The test starts its own server, checks the mobile filters and form, restarts the server and verifies persistence and API errors. It writes a separate timestamped SQLite file and refreshes all four screenshots. To serve the production build yourself, run `npm start`.
+
+## Submission notes
+
+The initial implementation and review spanned about 30 minutes, including pauses. Documentation and screenshot updates followed. OpenAI Codex generated the implementation, tests and documentation and ran the deployment and checks.
+
+No known required feature is incomplete. The public demo retains visitor changes and has no reset button.
