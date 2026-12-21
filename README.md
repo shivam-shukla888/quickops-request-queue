@@ -109,6 +109,6 @@ The test starts its own server, checks the mobile filters and form, restarts the
 
 ## Submission notes
 
-The initial implementation and review spanned about 30 minutes, including pauses. Documentation and screenshot updates followed. OpenAI Codex generated the implementation, tests and documentation and ran the deployment and checks.
+The initial implementation and review spanned about 124 minutes, including pauses. Documentation and screenshot updates followed. OpenAI Codex generated the implementation, tests and documentation and ran the deployment and checks.
 
 No known required feature is incomplete. The public demo retains visitor changes and has no reset button.
