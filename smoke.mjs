@@ -46,9 +46,11 @@ await server(async () => {
     assert(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
     await p.getByLabel("Filter assignment").selectOption("Unassigned");
     assert.equal(await p.locator("tbody tr").count(), 3);
+    await p.screenshot({ path: "unassigned.png" });
     await p.getByRole("button", { name: "New request" }).click();
-    await p.locator("input").fill("Mobile bug");
+    await p.locator("input").fill("Review mobile spacing");
     await p.locator("[name=skill]").selectOption("ui");
+    await p.screenshot({ path: "new-request.png" });
     await p.getByText("Add request").click();
     await p.getByText(/R110 added/).waitFor();
     await p.getByText("Run assignment").click();
